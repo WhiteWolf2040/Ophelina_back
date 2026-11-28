@@ -348,10 +348,11 @@ class OpheliaTiendaController extends Controller
         // No dejar un apartado fantasma
         $apartado->update(['stripe_payment_status' => 'fallido', 'estado' => 'cancelado']);
 
-        return response()->json([
-            'success' => false,
-            'message' => 'No se pudo iniciar el pago. Intenta de nuevo en unos minutos.',
-        ], 502);
+      return response()->json([
+    'success' => false,
+    'message' => 'No se pudo iniciar el pago. Intenta de nuevo en unos minutos.',
+    'debug'   => $e->getMessage(), // TEMPORAL: quitar después de probar
+], 502);
     }
 
     // Solo si el cobro se creó bien, se oculta el producto
