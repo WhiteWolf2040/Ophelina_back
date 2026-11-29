@@ -29,6 +29,7 @@ use App\Http\Controllers\API\AbonoController;
 use App\Http\Controllers\API\TicketController;
 use App\Http\Controllers\API\SucursalController;
 use App\Http\Controllers\API\PosProductosController;
+use
 
 use App\Http\Controllers\API\MetabaseController;
 
@@ -61,6 +62,14 @@ Route::get('/test-correo-renovacion/xk29fj38', function () {
 Route::prefix('v1/pos')->middleware(['api.key', 'throttle:60,1'])->group(function () {
     Route::get('/productos', [PosProductosController::class, 'index']);
     Route::get('/productos/{id}', [PosProductosController::class, 'show']);
+});
+
+Route::get('/cron/liberar-apartados', function (\Illuminate\Http\Request $request) {
+    $key = (string) ($request->header('X-Cron-Key') ?: $request->query('key'));
+    abort_unless(hash_equals((string) config('services.cron_secret'), $key), 403);
+
+    \Illuminate\Support\Facades\Artisan::call('apartados:liberar-vencidos');
+    return response()->json(['ok' => true]);
 });
 
 Route::get('/cron/avisar-vencimientos', function (\Illuminate\Http\Request $request) {
@@ -145,6 +154,7 @@ Route::post('/reanudar-suscripcion', [StripeController::class, 'reanudarSuscripc
 
 //  WEBHOOK DE STRIPE - DEBE SER PÚBLICO
 Route::post('/stripe/webhook', [StripeWebhookController::class, 'handle']);
+Route::post('/impulsapay/webhook', [\App\Http\Controllers\API\ImpulsaPayWebhookController::class, 'handle']);
 
 Route::get('/imagen-prenda/{id}', [App\Http\Controllers\API\TiendaController::class, 'verImagen']);
 //  RUTAS PÚBLICAS PARA TIENDA (catálogo sin autenticación)

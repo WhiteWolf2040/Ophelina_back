@@ -123,9 +123,9 @@ class PosProductosController extends Controller
     {
         if ($p->id_prenda && isset($imagenes[$p->id_prenda])) {
             foreach ($imagenes[$p->id_prenda] as $img) {
-                if ($img->url_publica) return $img->url_publica;
+                if ($img->url_publica) return preg_replace('/^http:\/\//i', 'https://', $img->url_publica);
             }
         }
-        return $p->imagen_url; // respaldo: la imagen guardada en el propio producto
+        return $p->imagen_url ? preg_replace('/^http:\/\//i', 'https://', $p->imagen_url) : null; // respaldo: la imagen guardada en el propio producto
     }
 }

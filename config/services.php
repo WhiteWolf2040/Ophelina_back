@@ -73,6 +73,7 @@ return [
     'url'        => env('IMPULSAPAY_URL'),
     'key'        => env('IMPULSAPAY_API_KEY'),
     'return_url' => env('IMPULSAPAY_RETURN_URL'),
+    'webhook_secret' => env('IMPULSAPAY_WEBHOOK_SECRET'),
 ],
 
     'superset' => [

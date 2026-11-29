@@ -377,7 +377,7 @@ class OpheliaTiendaController extends Controller
  * Consulta a ImpulsaPay y, si el pago está confirmado y coincide con lo
  * esperado, marca el apartado como pagado. Seguro de llamar varias veces.
  */
-private function sincronizarPagoImpulsaPay(Apartado $apartado): void
+public function sincronizarPagoImpulsaPay(Apartado $apartado): void
 {
     if ($apartado->metodo_pago !== 'impulsapay'
         || !$apartado->impulsapay_pedido_id
