@@ -67,7 +67,7 @@ Route::get('/cron/liberar-apartados', function (\Illuminate\Http\Request $reques
     abort_unless(hash_equals((string) config('services.cron_secret'), $key), 403);
 
     \Illuminate\Support\Facades\Artisan::call('apartados:liberar-vencidos');
-    return response()->json(['ok' => true]);
+    return response()->json(['ok' => true, 'salida' => trim(\Illuminate\Support\Facades\Artisan::output())]);
 });
 
 Route::get('/cron/avisar-vencimientos', function (\Illuminate\Http\Request $request) {

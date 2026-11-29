@@ -2,10 +2,12 @@
 
 namespace App\Console\Commands;
 
+use App\Http\Controllers\API\OpheliaTiendaController;
 use App\Models\Apartado;
 use App\Models\Prenda;
 use App\Models\ProductoTienda;
 use App\Services\ImpulsaPayService;
+use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -13,7 +15,7 @@ use Illuminate\Support\Facades\Log;
 class LiberarApartadosVencidos extends Command
 {
     protected $signature = 'apartados:liberar-vencidos {--minutos=30}';
-    protected $description = 'Cancela apartados de ImpulsaPay sin pagar y vuelve a mostrar el producto';
+    protected $description = 'Confirma pagos de ImpulsaPay y libera apartados sin pagar';
 
     public function handle(): int
     {
@@ -22,26 +24,34 @@ class LiberarApartadosVencidos extends Command
         $pendientes = Apartado::where('estado', 'activo')
             ->where('stripe_payment_status', 'pendiente')
             ->where('metodo_pago', 'impulsapay')
-            ->where('fecha_apartado', '<', $limite)
             ->get();
 
+        $confirmados = 0;
         $liberados = 0;
 
         foreach ($pendientes as $a) {
-            // Si ImpulsaPay dice que ya se pagó, no se cancela
-            // (se marcará pagado cuando el cliente abra "Mis apartados")
+            // 1) Preguntar a ImpulsaPay
             if ($a->impulsapay_pedido_id) {
                 try {
                     $estado = app(ImpulsaPayService::class)->estado((int) $a->impulsapay_pedido_id);
-                    if (($estado['status'] ?? null) === 'pagado') {
-                        continue;
-                    }
                 } catch (\Throwable $e) {
-                    Log::warning('Liberar apartados: no se pudo consultar ImpulsaPay: ' . $e->getMessage());
-                    continue; // ante la duda, no cancelar
+                    Log::warning('Apartados: no se pudo consultar ImpulsaPay: ' . $e->getMessage());
+                    continue; // ante la duda, no tocar
+                }
+
+                if (($estado['status'] ?? null) === 'pagado') {
+                    app(OpheliaTiendaController::class)->sincronizarPagoImpulsaPay($a);
+                    $confirmados++;
+                    continue;
                 }
             }
 
+            // 2) Si es reciente, esperar
+            if (Carbon::parse($a->fecha_apartado)->gt($limite)) {
+                continue;
+            }
+
+            // 3) Viejo y sin pagar: cancelar y liberar
             DB::transaction(function () use ($a, &$liberados) {
                 $fresco = Apartado::where('id_apartado', $a->id_apartado)->lockForUpdate()->first();
                 if (!$fresco || $fresco->stripe_payment_status !== 'pendiente') {
@@ -69,7 +79,7 @@ class LiberarApartadosVencidos extends Command
             });
         }
 
-        $this->info("Apartados liberados: {$liberados}");
+        $this->info("Confirmados: {$confirmados} | Liberados: {$liberados}");
         return self::SUCCESS;
     }
 }
