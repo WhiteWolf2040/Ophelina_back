@@ -29,8 +29,6 @@ use App\Http\Controllers\API\AbonoController;
 use App\Http\Controllers\API\TicketController;
 use App\Http\Controllers\API\SucursalController;
 use App\Http\Controllers\API\PosProductosController;
-use
-
 use App\Http\Controllers\API\MetabaseController;
 
 /*
@@ -154,7 +152,7 @@ Route::post('/reanudar-suscripcion', [StripeController::class, 'reanudarSuscripc
 
 //  WEBHOOK DE STRIPE - DEBE SER PÚBLICO
 Route::post('/stripe/webhook', [StripeWebhookController::class, 'handle']);
-Route::post('/impulsapay/webhook', [\App\Http\Controllers\API\ImpulsaPayWebhookController::class, 'handle']);
+
 
 Route::get('/imagen-prenda/{id}', [App\Http\Controllers\API\TiendaController::class, 'verImagen']);
 //  RUTAS PÚBLICAS PARA TIENDA (catálogo sin autenticación)
