@@ -18,11 +18,12 @@ class ImpulsaPayService
     }
 
     /** Crea el pedido externo. Devuelve ['pedido_id' => ..., ...] */
-    public function crearPedido(float $monto, string $referencia): array
+    public function crearPedido(float $monto, string $referencia, array $productos): array
     {
         return $this->http()->post('/integraciones/crear-qr', [
             'monto'              => $monto,
             'referencia_externa' => $referencia,
+            'productos'          => $productos,
         ])->throw()->json();
     }
 
@@ -31,7 +32,7 @@ class ImpulsaPayService
     {
         return $this->http()->post('/integraciones/crear-pago', array_filter([
             'pedido_id'  => $pedidoId,
-            'return_url' => $returnUrl, // solo funciona cuando tu compañero lo soporte
+            'return_url' => $returnUrl,
         ]))->throw()->json();
     }
 
