@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -14,7 +15,7 @@ class OpheliaHomeController extends Controller
             $user = $request->user();
             $empresaId = $user->id_empresa;
 
-            // Buscamos el registro del cliente vinculado a este usuario
+            // Cliente vinculado a este usuario
             $cliente = DB::table('clientes')
                 ->where('id_usuario', $user->id_usuario)
                 ->where('id_empresa', $empresaId)
@@ -26,140 +27,134 @@ class OpheliaHomeController extends Controller
 
             $clienteId = $cliente->id_cliente;
 
-            // Resumen
+            // Empeños del cliente con el nombre de la prenda (un solo query, sin N+1)
             $empenos = DB::table('empeno')
-                ->where('id_cliente', $clienteId)
-                ->where('id_empresa', $empresaId)
+                ->leftJoin('prendas', 'prendas.id_prenda', '=', 'empeno.id_prenda')
+                ->where('empeno.id_cliente', $clienteId)
+                ->where('empeno.id_empresa', $empresaId)
+                ->select('empeno.*', 'prendas.descripcion as prenda_nombre')
                 ->get();
 
-            $activos = $empenos->where('estado', 'activo')->count();
+            $hoy = now()->startOfDay();
+
+            // Solo cuentan los empeños que todavía tienen deuda
+            $vigentes = $empenos->whereIn('estado', ['activo', 'vencido']);
+
+            $activos  = $empenos->where('estado', 'activo')->count();
             $vencidos = $empenos->where('estado', 'vencido')->count();
 
-            // Para calcular saldo pendiente y pagados, necesitamos sumar pagos.
-            $idsEmpenos = $empenos->pluck('id_empeno');
+            // Pagos de los empeños vigentes
             $pagos = DB::table('pagos')
-                ->whereIn('id_empeno', $idsEmpenos)
+                ->whereIn('id_empeno', $vigentes->pluck('id_empeno'))
                 ->select('id_empeno', DB::raw('SUM(monto_total) as total_pagado'))
                 ->groupBy('id_empeno')
                 ->get()
                 ->keyBy('id_empeno');
 
-            $deudaTotal = 0;
-            $capitalTotal = 0;
+            $capitalTotal   = 0;
             $interesesTotal = 0;
+            $pagadoTotal    = 0;
             $proximosVencer = [];
 
-            foreach ($empenos as $empeno) {
-                $totalPagado = $pagos->get($empeno->id_empeno)->total_pagado ?? 0;
-                $saldoRestante = max(0, $empeno->monto_prestado - $totalPagado);
-                $deudaTotal += $saldoRestante;
-                $capitalTotal += $empeno->monto_prestado;
+            foreach ($vigentes as $empeno) {
+                $capitalTotal   += $empeno->monto_prestado;
                 $interesesTotal += $empeno->intereses ?? 0;
+                $pagadoTotal    += $pagos->get($empeno->id_empeno)->total_pagado ?? 0;
 
-                // Próximos a vencer (activos con vencimiento en 7 días)
-                    if ($empeno->estado === 'activo' && $empeno->fecha_vencimiento) {
-                        // Usamos diffInDays con floor para obtener números enteros
-                        $dias = floor(now()->diffInDays($empeno->fecha_vencimiento, false));
-                        
-                        if ($dias <= 7 && $dias >= 0) {
-                            $proximosVencer[] = [
-                                'id' => $empeno->id_empeno,
-                                'nombre' => DB::table('prendas')->where('id_prenda', $empeno->id_prenda)->value('descripcion') ?? 'Sin nombre',
-                                'fechaVencimiento' => date('d/m/Y', strtotime($empeno->fecha_vencimiento)),
-                                'diasRestantes' => $dias . ' días restantes'
-                            ];
-                        }
+                // Próximos a vencer: activos que vencen en los próximos 7 días (incluye hoy)
+                if ($empeno->estado === 'activo' && $empeno->fecha_vencimiento) {
+                    $dias = (int) $hoy->diffInDays(
+                        Carbon::parse($empeno->fecha_vencimiento)->startOfDay(),
+                        false
+                    );
+
+                    if ($dias >= 0 && $dias <= 7) {
+                        $proximosVencer[] = [
+                            'id'               => $empeno->id_empeno,
+                            'nombre'           => $empeno->prenda_nombre ?? 'Sin nombre',
+                            'fechaVencimiento' => date('d/m/Y', strtotime($empeno->fecha_vencimiento)),
+                            'diasRestantes'    => $dias, // número; el front lo formatea
+                        ];
                     }
+                }
             }
 
-            // Calcular pagados (aquellos con saldoRestante <= 0)
-            $pagados = $empenos->filter(function ($e) use ($pagos) {
-                $totalPagado = $pagos->get($e->id_empeno)->total_pagado ?? 0;
-                return $e->monto_prestado - $totalPagado <= 0;
-            })->count();
+            // Una sola definición de saldo para todo el dashboard
+            $totalPendiente = max(0, $capitalTotal + $interesesTotal - $pagadoTotal);
 
+            // Texto del próximo vencimiento (se calcula con números)
+            $menorDias = count($proximosVencer)
+                ? min(array_column($proximosVencer, 'diasRestantes'))
+                : null;
+
+            $proximoVencimiento = $menorDias === null
+                ? 'Sin vencimientos'
+                : ($menorDias === 0 ? 'Hoy' : ($menorDias === 1 ? 'Mañana' : "En $menorDias días"));
+
+            // Actividad reciente (con fecha cruda para ordenar bien)
             $actividadReciente = [];
 
-            // Últimos 5 pagos del cliente
             $pagosRecientes = DB::table('pagos')
                 ->join('empeno', 'empeno.id_empeno', '=', 'pagos.id_empeno')
-                ->join('prendas', 'prendas.id_prenda', '=', 'empeno.id_prenda')
+                ->leftJoin('prendas', 'prendas.id_prenda', '=', 'empeno.id_prenda')
                 ->where('empeno.id_cliente', $clienteId)
                 ->where('empeno.id_empresa', $empresaId)
                 ->orderBy('pagos.fecha_pago', 'desc')
                 ->limit(5)
-                ->select('pagos.*', 'empeno.id_empeno', 'prendas.descripcion as prenda_nombre')
+                ->select('pagos.*', 'prendas.descripcion as prenda_nombre')
                 ->get();
 
             foreach ($pagosRecientes as $pago) {
                 $actividadReciente[] = [
-                    'id' => $pago->id_pago,
-                    'tipo' => 'pago',
-                    'titulo' => 'Pago realizado',
-                    'detalle' => $pago->prenda_nombre . ' - $' . number_format($pago->monto_total, 2) . ' • ' . date('d/m/Y', strtotime($pago->fecha_pago)),
-                    'icono' => 'PaymentIcon'
+                    'id'      => 'pago_' . $pago->id_pago,
+                    'tipo'    => 'pago',
+                    'titulo'  => 'Pago realizado',
+                    'detalle' => ($pago->prenda_nombre ?? 'Sin nombre') . ' - $'
+                        . number_format($pago->monto_total, 2) . ' • '
+                        . date('d/m/Y', strtotime($pago->fecha_pago)),
+                    'fecha'   => $pago->fecha_pago,
                 ];
             }
 
-            // También agregamos empeños nuevos recientes
-            $empenosRecientes = DB::table('empeno')
-                ->join('prendas', 'prendas.id_prenda', '=', 'empeno.id_prenda')
-                ->where('empeno.id_cliente', $clienteId)
-                ->where('empeno.id_empresa', $empresaId)
-                ->orderBy('empeno.fecha_empeno', 'desc')
-                ->limit(3)
-                ->select('empeno.*', 'prendas.descripcion as prenda_nombre')
-                ->get();
-
-            foreach ($empenosRecientes as $e) {
+            foreach ($empenos->sortByDesc('fecha_empeno')->take(3) as $e) {
                 $actividadReciente[] = [
-                    'id' => 'nuevo_' . $e->id_empeno,
-                    'tipo' => 'nuevo',
-                    'titulo' => 'Nuevo empeño',
-                    'detalle' => $e->prenda_nombre . ' - $' . number_format($e->monto_prestado, 2) . ' • ' . date('d/m/Y', strtotime($e->fecha_empeno)),
-                    'icono' => 'AddCircleOutlineIcon'
+                    'id'      => 'nuevo_' . $e->id_empeno,
+                    'tipo'    => 'nuevo',
+                    'titulo'  => 'Nuevo empeño',
+                    'detalle' => ($e->prenda_nombre ?? 'Sin nombre') . ' - $'
+                        . number_format($e->monto_prestado, 2) . ' • '
+                        . date('d/m/Y', strtotime($e->fecha_empeno)),
+                    'fecha'   => $e->fecha_empeno,
                 ];
             }
 
-            usort($actividadReciente, function($a, $b) {
-                preg_match('/•\s*(\d{2}\/\d{2}\/\d{4})/', $a['detalle'], $matchA);
-                preg_match('/•\s*(\d{2}\/\d{2}\/\d{4})/', $b['detalle'], $matchB);
-                $fechaA = isset($matchA[1]) ? strtotime(str_replace('/', '-', $matchA[1])) : 0;
-                $fechaB = isset($matchB[1]) ? strtotime(str_replace('/', '-', $matchB[1])) : 0;
-                return $fechaB - $fechaA;
-            });
+            usort($actividadReciente, fn($a, $b) => strtotime($b['fecha']) <=> strtotime($a['fecha']));
             $actividadReciente = array_slice($actividadReciente, 0, 5);
-
-            // Resumen final
-            $resumen = [
-                'activos' => (string)$activos,
-                'totalPendiente' => '$' . number_format($deudaTotal, 2),
-                'proximoVencimiento' => count($proximosVencer) > 0 ? min(array_column($proximosVencer, 'diasRestantes')) : 'Sin vencimientos',
-                'precioOro' => '$' . number_format(DB::table('precio_oro')->orderBy('fecha_actualizacion', 'desc')->value('precio_gramo_24k') ?? 850, 2)
-            ];
-
-            // Desglose de deuda
-            $deuda = [
-                'capital' => '$' . number_format($capitalTotal, 2),
-                'intereses' => '$' . number_format($interesesTotal, 2),
-                'total' => '$' . number_format($capitalTotal + $interesesTotal, 2)
-            ];
 
             return response()->json([
                 'success' => true,
                 'data' => [
-                    'resumen' => $resumen,
+                    'resumen' => [
+                        'activos'            => (string) $activos,
+                        'vencidos'           => (string) $vencidos,
+                        'totalPendiente'     => '$' . number_format($totalPendiente, 2),
+                        'proximoVencimiento' => $proximoVencimiento,
+                    ],
                     'proximosVencer' => $proximosVencer,
-                    'deuda' => $deuda,
-                    'actividadReciente' => $actividadReciente
-                ]
+                    'deuda' => [
+                        'capital'   => '$' . number_format($capitalTotal, 2),
+                        'intereses' => '$' . number_format($interesesTotal, 2),
+                        'total'     => '$' . number_format($totalPendiente, 2), // ya descuenta pagos
+                    ],
+                    'actividadReciente' => $actividadReciente,
+                ],
             ]);
 
         } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => 'Error al cargar dashboard del cliente',
-                'error' => $e->getMessage()
+                'error' => $e->getMessage(),
             ], 500);
         }
     }
